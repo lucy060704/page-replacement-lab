@@ -5,7 +5,7 @@
 | 提交信息 | 内容 |
 | --- | --- |
 | 组号 | _第17周周四第一节02组_ |
-| 成员姓名 | _李佳艺、卢梓希、陈可颖、李莜、范思宇_（按下表顺序填写） |
+| 成员姓名 | _李佳艺、卢梓希、陈可颖、李莜、范思宇_ |
 | 演示网址 | _https://page-replacement-lab.pages.dev_ |
 | GitHub 仓库 | [lucy060704/page-replacement-lab](https://github.com/lucy060704/page-replacement-lab) |
 | 本包源码对应的 GitHub 完整 commit SHA | [1749a875a38b67392ce3bb690b68825b46c9c1b7](https://github.com/lucy060704/page-replacement-lab/commit/1749a875a38b67392ce3bb690b68825b46c9c1b7) |

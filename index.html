@@ -1,0 +1,716 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="description" content="用 FIFO、LRU 和 Clock 逐步模拟页面置换，对比不同页框数的缺页表现。">
+  <title>页面置换实验室</title>
+  <style>
+    :root {
+      color-scheme: light;
+      --ink: #162039;
+      --muted: #516078;
+      --line: #dbe3ef;
+      --surface: #fff;
+      --canvas: #eef2f8;
+      --blue: #174aaf;
+      --blue-wash: #e9f1ff;
+      --hit: #07614b;
+      --hit-wash: #e3f5ee;
+      --fault: #923709;
+      --fault-wash: #fff0df;
+      --violet: #5b389d;
+      --violet-wash: #efe8fc;
+      --radius: 16px;
+      --digits: "Cascadia Mono", Consolas, ui-monospace, monospace;
+      font-family: "Microsoft YaHei UI", "PingFang SC", "Noto Sans CJK SC", system-ui, sans-serif;
+      font-size: 16px;
+    }
+
+    *, *::before, *::after { box-sizing: border-box; }
+    body { margin: 0; background: var(--canvas); color: var(--ink); }
+    button, textarea { font: inherit; }
+    button { cursor: pointer; }
+    button:disabled { cursor: default; opacity: .48; }
+    :focus-visible { outline: 3px solid #427af0; outline-offset: 3px; }
+    [hidden] { display: none !important; }
+    .wrap { width: min(1530px, calc(100% - 48px)); margin-inline: auto; }
+
+    .hero {
+      background-color: #152345;
+      background-image: linear-gradient(110deg, #152345 38%, transparent 81%),
+        repeating-linear-gradient(90deg, #91bcfa25 0 1px, transparent 1px 35px),
+        repeating-linear-gradient(0deg, #91bcfa25 0 1px, transparent 1px 35px),
+        linear-gradient(115deg, #152345 53%, #284d86);
+      border-bottom: 3px solid #679cfa;
+      color: #fff;
+    }
+    .hero .wrap { padding-block: 23px 24px; }
+    .hero small { color: #bcd5ff; font-size: .86rem; font-weight: 700; letter-spacing: .08em; }
+    .hero h1 { margin: 5px 0 5px; font-size: clamp(1.9rem, 3.2vw, 2.75rem); line-height: 1.18; }
+    .hero p { margin: 0; color: #e0ebff; font-size: .94rem; line-height: 1.55; }
+
+    .dashboard {
+      display: grid;
+      grid-template-columns: minmax(215px, .82fr) minmax(0, 2.2fr) minmax(245px, .96fr);
+      grid-template-areas: "settings simulator comparison" "settings trace comparison";
+      gap: 16px;
+      align-items: start;
+      padding-block: 19px 26px;
+    }
+    .stack { grid-area: settings; display: grid; gap: 16px; min-width: 0; }
+    .trace { grid-area: trace; }
+    .panel {
+      min-width: 0;
+      border: 1px solid var(--line);
+      border-radius: var(--radius);
+      background: var(--surface);
+      box-shadow: 0 2px 8px #21365908;
+    }
+    .panel-pad { padding: 16px; }
+    h2, h3 { margin: 0; line-height: 1.35; }
+    h2 { font-size: 1.06rem; }
+    h3 { font-size: .97rem; }
+    p { line-height: 1.55; }
+
+    .case-grid { display: grid; gap: 6px; margin-top: 11px; }
+    .case {
+      display: flex;
+      gap: 9px;
+      align-items: center;
+      min-height: 38px;
+      padding: 6px 9px;
+      border: 1px solid var(--line);
+      border-radius: 8px;
+      background: #fff;
+      color: var(--ink);
+      text-align: left;
+      font-size: .88rem;
+      font-weight: 650;
+      line-height: 1.4;
+    }
+    .case-id {
+      flex-shrink: 0;
+      padding: 3px 5px;
+      border-radius: 5px;
+      background: #edf1f7;
+      color: var(--muted);
+      font: 700 .79rem var(--digits);
+    }
+    .case:hover { border-color: #739bdf; }
+    .case[aria-pressed="true"] { border-color: #719be7; background: var(--blue-wash); color: var(--blue); }
+    .case[aria-pressed="true"] .case-id { background: var(--blue); color: #fff; }
+
+    fieldset { min-width: 0; margin: 13px 0 0; padding: 0; border: 0; }
+    legend, .field-label { padding: 0; margin-bottom: 5px; font-size: .86rem; font-weight: 700; }
+    .segments { display: flex; gap: 3px; padding: 3px; border: 1px solid var(--line); border-radius: 9px; background: #f0f3f8; }
+    .segments label { position: relative; min-width: 0; flex: 1; cursor: pointer; }
+    .segments input { position: absolute; width: 1px; height: 1px; opacity: 0; }
+    .segments span { display: block; padding: 6px 2px; border-radius: 6px; color: var(--muted); text-align: center; font-weight: 700; font-size: .87rem; }
+    .segments input:checked + span { background: #fff; color: var(--blue); box-shadow: 0 0 0 1px #adbfdf; }
+    .segments input:focus-visible + span { outline: 3px solid #427af0; outline-offset: 2px; }
+    .rule, .helper, .error { margin: 6px 0 0; color: var(--muted); font-size: .82rem; }
+    .rule { min-height: 2.55em; }
+    .error { color: var(--fault); font-weight: 700; }
+    .field-label { display: block; margin-top: 13px; }
+    textarea {
+      display: block;
+      width: 100%;
+      min-height: 60px;
+      resize: vertical;
+      padding: 8px 9px;
+      border: 1px solid #bcc9de;
+      border-radius: 8px;
+      background: #f8faff;
+      color: var(--ink);
+      font: .92rem/1.5 var(--digits);
+    }
+    textarea[aria-invalid="true"] { border-color: var(--fault); }
+
+    .simulator { grid-area: simulator; padding: 18px; }
+    .panel-head { display: flex; justify-content: space-between; align-items: center; gap: 10px; }
+    .panel-head h2 { font-size: 1.23rem; }
+    .step-number { padding: 5px 9px; border-radius: 7px; background: var(--blue-wash); color: var(--blue); font-size: .88rem; font-weight: 720; white-space: nowrap; }
+    .step-progress { display: block; width: 100%; height: 5px; margin-top: 10px; overflow: hidden; appearance: none; border: 0; border-radius: 10px; background: #e6edf7; }
+    .step-progress::-webkit-progress-bar { background: #e6edf7; }
+    .step-progress::-webkit-progress-value { background: #3e73d5; border-radius: 10px; }
+    .step-progress::-moz-progress-bar { background: #3e73d5; border-radius: 10px; }
+    .sequence-label { margin: 11px 0 1px; color: var(--muted); font-size: .82rem; font-weight: 700; }
+    .seq-strip { display: flex; gap: 5px; overflow-x: auto; margin: 0 0 10px; padding: 4px; min-height: 42px; scroll-padding-inline: 8px; }
+    .seq-step {
+      flex: 1 0 auto;
+      min-width: 31px;
+      max-width: 120px;
+      height: 34px;
+      overflow: hidden;
+      text-overflow: ellipsis;
+      border: 1px solid var(--line);
+      border-radius: 6px;
+      background: #fff;
+      color: var(--ink);
+      font: 700 .92rem var(--digits);
+    }
+    .seq-step:hover { border-color: #739bdf; }
+    .seq-step.is-seen { background: #edf2fa; }
+    .seq-step[aria-current="step"] { border-color: var(--blue); background: var(--blue); color: #fff; }
+
+    .summary { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 7px; margin: 0 0 11px; }
+    .summary div { min-width: 0; padding: 8px 10px; border-radius: 9px; background: #f1f4f9; }
+    .summary dt { color: var(--muted); font-size: .79rem; font-weight: 700; }
+    .summary dd { min-height: 24px; margin: 4px 0 0; font-size: 1.18rem; font-weight: 750; overflow-wrap: anywhere; }
+    .summary .hit { color: var(--hit); }
+    .summary .fault { color: var(--fault); }
+    .summary .fault-total { background: var(--blue-wash); }
+    .fault-total dt, .fault-total dd { color: var(--blue); }
+
+    .frames { display: grid; grid-template-columns: repeat(var(--frame-count), minmax(0, 1fr)); gap: 8px; }
+    .frame {
+      display: grid;
+      align-content: start;
+      gap: 5px;
+      min-width: 0;
+      min-height: 87px;
+      padding: 9px 10px;
+      border: 1px solid #c6d3e6;
+      border-radius: 9px;
+      background: #fcfdff;
+    }
+    .frame.empty { border-style: dashed; background: #f5f7fb; }
+    .frame.frame-hit { border-color: #43937e; background: var(--hit-wash); color: var(--hit); box-shadow: inset 0 3px #43937e; }
+    .frame.frame-fault { border-color: #cd8c48; background: var(--fault-wash); color: var(--fault); box-shadow: inset 0 3px #cd8c48; }
+    .frame-top { display: flex; justify-content: space-between; align-items: baseline; flex-wrap: wrap; gap: 2px 4px; }
+    .frame-label { color: #455875; font: 750 .84rem var(--digits); }
+    .pointer { color: var(--violet); font-size: .74rem; font-weight: 750; }
+    .page-number { font: 750 clamp(1.3rem, 2vw, 1.85rem)/1.15 var(--digits); overflow-wrap: anywhere; }
+    .page-number.empty-page { color: var(--muted); font: 650 .91rem/1.8 "Microsoft YaHei UI", system-ui, sans-serif; }
+    .reference { justify-self: start; padding: 2px 5px; border-radius: 4px; background: var(--violet-wash); color: var(--violet); font-size: .77rem; font-weight: 690; }
+
+    .step-explain { min-height: 42px; margin: 10px 0 11px; padding: 9px 10px; border-inline-start: 3px solid #789cdd; border-radius: 5px; background: #f1f5fc; color: #314460; font-size: .87rem; overflow-wrap: anywhere; }
+    .control-row { display: flex; flex-wrap: wrap; gap: 7px; }
+    .button {
+      min-height: 36px;
+      padding: 6px 11px;
+      border: 1px solid #b8c7df;
+      border-radius: 7px;
+      background: #fff;
+      color: var(--ink);
+      font-size: .87rem;
+      font-weight: 700;
+    }
+    .button:hover:not(:disabled) { border-color: var(--blue); background: var(--blue-wash); }
+    .button.primary { border-color: var(--blue); background: var(--blue); color: #fff; }
+    .button.primary:hover:not(:disabled) { border-color: #133c89; background: #133c89; }
+    .reset-button { margin-inline-start: auto; }
+
+    .section-sub { margin: 5px 0 10px; color: var(--muted); font-size: .83rem; }
+    .table-scroll { overflow: auto; max-height: 348px; border: 1px solid var(--line); border-radius: 8px; }
+    .table-scroll.unbounded { max-height: none; }
+    table { border-collapse: collapse; width: 100%; text-align: left; font-size: .87rem; font-variant-numeric: tabular-nums; }
+    th, td { padding: 8px; border-bottom: 1px solid #e6ebf3; vertical-align: middle; }
+    thead th { position: sticky; top: 0; z-index: 1; background: #eef3fa; color: #3b506d; white-space: nowrap; }
+    tbody tr:nth-child(even) { background: #f8faff; }
+    tbody tr:last-child > * { border-bottom: 0; }
+    tbody tr.current { background: var(--blue-wash); }
+    tbody tr.current > :first-child { box-shadow: inset 3px 0 var(--blue); }
+    .trace-table { min-width: 440px; }
+    .trace-table th[scope="row"] { width: 43px; }
+    .trace-table td { overflow-wrap: anywhere; }
+    .trace-table td.trace-slots { min-width: 110px; }
+    .jump { min-width: 27px; min-height: 27px; border: 1px solid #cbd6eb; border-radius: 5px; background: #fff; color: var(--blue); font-size: .82rem; font-weight: 700; }
+    .jump:hover { border-color: var(--blue); }
+    .jump[aria-current="step"] { border-color: var(--blue); background: var(--blue); color: #fff; }
+    .result-pill { padding: 3px 6px; border-radius: 5px; white-space: nowrap; font-weight: 700; }
+    .result-pill.hit { background: var(--hit-wash); color: var(--hit); }
+    .result-pill.fault { background: var(--fault-wash); color: var(--fault); }
+
+    .comparison { grid-area: comparison; }
+    .comparison h2 { margin-bottom: 3px; }
+    .comparison table { text-align: center; }
+    .comparison table th:first-child { text-align: left; }
+    .comparison tbody td { font: 700 .91rem var(--digits); }
+    .case-note { margin: 10px 0 0; color: #3b506d; font-size: .84rem; }
+    .belady { margin: 9px 0 14px; padding: 10px; border: 1px solid #e8bc91; border-radius: 10px; background: #fff7ee; }
+    .belady h3 { margin-bottom: 8px; color: #73320f; }
+    .belady table { background: #fff; }
+    .belady thead th { background: #f8ede1; color: #614124; }
+    .belady tr.fifo-row td { background: #fff4e7; color: #783511; font-size: 1.06rem; }
+    .belady tr.fifo-row td:last-child { background: #ffe3c7; }
+    .comparison-controls { display: flex; flex-wrap: wrap; gap: 5px; margin-top: 8px; }
+    .comparison-controls .button { flex: 1 0 auto; min-height: 33px; padding: 4px; font-size: .81rem; }
+    .comparison-controls .button[aria-pressed="true"] { border-color: #719be7; background: var(--blue-wash); color: var(--blue); }
+    .placeholder { color: var(--muted); padding-block: 15px; }
+    footer { padding-bottom: 21px; color: var(--muted); font-size: .82rem; }
+
+    @media (min-width: 721px) and (max-width: 1080px) {
+      .dashboard {
+        grid-template-columns: minmax(215px, 1fr) minmax(0, 2.55fr);
+        grid-template-areas: "settings simulator" "settings comparison" "settings trace";
+      }
+    }
+    @media (max-width: 720px) {
+      .wrap { width: calc(100% - 26px); }
+      .hero .wrap { padding-block: 17px 19px; }
+      .dashboard {
+        grid-template-columns: minmax(0, 1fr);
+        grid-template-areas: "settings" "simulator" "comparison" "trace";
+        gap: 12px;
+        padding-top: 12px;
+      }
+      .stack { gap: 12px; }
+      .case-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+      .panel-pad, .simulator { padding: 13px; }
+      .frames { gap: 4px; }
+      .frame { padding-inline: 5px; }
+      .summary div { padding-inline: 6px; }
+    }
+    @media (max-width: 360px) {
+      .summary { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+      .reset-button { margin-inline-start: 0; }
+    }
+  </style>
+</head>
+<body>
+  <header class="hero">
+    <div class="wrap">
+      <small>操作系统原理课内实践</small>
+      <h1>页面置换实验室</h1>
+      <p>逐步模拟 FIFO、LRU 和 Clock，比较三种算法的缺页表现。</p>
+    </div>
+  </header>
+
+  <main class="wrap dashboard">
+    <div class="stack">
+      <section class="panel panel-pad" aria-labelledby="case-heading">
+        <h2 id="case-heading">实验案例</h2>
+        <div class="case-grid" id="case-grid"></div>
+      </section>
+      <section class="panel panel-pad" aria-labelledby="setup-heading">
+        <h2 id="setup-heading">实验设置</h2>
+        <fieldset>
+          <legend>置换算法</legend>
+          <div class="segments" id="algorithm-options">
+            <label><input type="radio" name="algorithm" value="FIFO" checked><span>FIFO</span></label>
+            <label><input type="radio" name="algorithm" value="LRU"><span>LRU</span></label>
+            <label><input type="radio" name="algorithm" value="Clock"><span>Clock</span></label>
+          </div>
+          <p class="rule" id="algorithm-rule"></p>
+        </fieldset>
+        <fieldset>
+          <legend>页框数</legend>
+          <div class="segments" id="capacity-options">
+            <label><input type="radio" name="capacity" value="2"><span>2</span></label>
+            <label><input type="radio" name="capacity" value="3" checked><span>3</span></label>
+            <label><input type="radio" name="capacity" value="4"><span>4</span></label>
+            <label><input type="radio" name="capacity" value="5"><span>5</span></label>
+          </div>
+        </fieldset>
+        <label class="field-label" for="sequence">访问序列</label>
+        <textarea id="sequence" rows="2" spellcheck="false" aria-describedby="sequence-help sequence-error"></textarea>
+        <p class="helper" id="sequence-help">1–30 个非负整数，用空格或逗号分隔。</p>
+        <p class="error" id="sequence-error" role="alert" hidden></p>
+      </section>
+    </div>
+
+    <section class="panel simulator" aria-labelledby="step-heading">
+      <div class="panel-head">
+        <h2 id="step-heading">逐步模拟</h2>
+        <span class="step-number" id="step-number"></span>
+      </div>
+      <progress class="step-progress" id="step-progress" max="1" value="0" aria-label="模拟进度"></progress>
+      <p class="sequence-label">访问顺序</p>
+      <div class="seq-strip" id="sequence-strip" role="group" aria-label="按访问页跳转到对应步骤"></div>
+      <dl class="summary">
+        <div><dt>访问页</dt><dd id="step-page">—</dd></div>
+        <div><dt>访问结果</dt><dd id="step-outcome">—</dd></div>
+        <div><dt>淘汰页</dt><dd id="step-evicted">—</dd></div>
+        <div class="fault-total"><dt>累计缺页</dt><dd id="step-faults">0</dd></div>
+      </dl>
+      <div class="frames" id="frames" aria-label="当前各页框"></div>
+      <p class="step-explain" id="step-explain" aria-live="polite"></p>
+      <div class="control-row" aria-label="运行控制">
+        <button class="button" id="previous" type="button">上一步</button>
+        <button class="button primary" id="next" type="button">下一步</button>
+        <button class="button" id="finish" type="button">完整运行</button>
+        <button class="button reset-button" id="reset" type="button">重置</button>
+      </div>
+    </section>
+
+    <section class="panel panel-pad comparison" aria-labelledby="compare-heading">
+      <h2 id="compare-heading">算法比较</h2>
+      <div class="belady" id="belady" hidden>
+        <h3>E4 页框数对照</h3>
+        <div class="table-scroll unbounded">
+          <table>
+            <thead><tr><th scope="col">算法</th><th scope="col">3 框缺页</th><th scope="col">4 框缺页</th></tr></thead>
+            <tbody id="belady-body"></tbody>
+          </table>
+        </div>
+        <div class="comparison-controls" id="comparison-controls">
+          <button type="button" class="button" data-capacity="3">切换至 3 框</button>
+          <button type="button" class="button" data-capacity="4">切换至 4 框</button>
+        </div>
+      </div>
+      <p class="section-sub" id="compare-context"></p>
+      <div class="table-scroll unbounded">
+        <table>
+          <thead><tr><th scope="col">算法</th><th scope="col">缺页次数</th><th scope="col">缺页率</th></tr></thead>
+          <tbody id="compare-body"></tbody>
+        </table>
+      </div>
+      <p class="case-note" id="case-note" hidden></p>
+    </section>
+
+    <section class="panel panel-pad trace" aria-labelledby="trace-heading">
+      <h2 id="trace-heading">置换轨迹</h2>
+      <p class="section-sub">按 F1 起的页框顺序显示。点击步号可跳转。</p>
+      <div class="table-scroll" id="trace-scroll" tabindex="0" aria-label="逐步轨迹表">
+        <table class="trace-table">
+          <thead>
+            <tr>
+              <th scope="col">步</th><th scope="col">访问页</th><th scope="col">结果</th>
+              <th scope="col">淘汰页</th><th scope="col">访问后页框</th><th scope="col">累计缺页</th>
+              <th scope="col" class="clock-only" hidden>引用位</th>
+              <th scope="col" class="clock-only" hidden>步末指针</th>
+            </tr>
+          </thead>
+          <tbody id="trace-body"></tbody>
+        </table>
+      </div>
+    </section>
+  </main>
+
+  <footer class="wrap">单进程页面置换模拟。三种算法均从空页框开始。</footer>
+
+  <script>
+    "use strict";
+
+    const algorithms = {
+      FIFO: {
+        rule: "按装入顺序淘汰最早进入的页。命中保持装入顺序。",
+        eviction: "按装入顺序淘汰"
+      },
+      LRU: {
+        rule: "淘汰最久未被访问的页。命中更新该页的最近访问时间。",
+        eviction: "按最近访问时间淘汰"
+      },
+      Clock: {
+        rule: "从指针处查找，扫过引用位为 1 的页框时将其清零。",
+        eviction: "按指针扫描结果淘汰"
+      }
+    };
+
+    const cases = {
+      E1: {
+        title: "循环访问", capacity: 3, sequence: "1 2 3 4 1 2 3 4 1 2 3 4",
+        note: "反复访问的 4 个页超过了 3 个页框的容量。"
+      },
+      E2: {
+        title: "局部集中访问", capacity: 3, sequence: "1 2 1 2 1 2 3 4 3 4 3 4",
+        note: "前半段集中访问页 1、2，后半段集中访问页 3、4。"
+      },
+      E3: {
+        title: "局部访问夹杂扫描", capacity: 4, sequence: "1 2 3 4 1 2 5 6 1 2 1 2",
+        note: "第 7、8 步一次性访问页 5、6。观察第 9、10 步访问页 1、2 时是否命中。"
+      },
+      E4: {
+        title: "Belady 异常", capacity: 3, sequence: "1 2 3 4 1 2 5 1 2 3 4 5",
+        note: "同一访问序列下，FIFO 增加一个页框后，缺页反而增多。"
+      }
+    };
+
+    function parseSequence(raw) {
+      const tokens = raw.split(/[\s,，、]+/u).filter(Boolean);
+      if (tokens.length === 0) throw new Error("请输入至少一个页号。");
+      if (tokens.length > 30) throw new Error("访问序列最多包含 30 个页号。");
+      if (tokens.some((token) => !/^\d+$/u.test(token))) {
+        throw new Error("页号须为非负整数，例如 1、2 和 0。");
+      }
+      // Keep exact decimal identifiers, including values beyond Number.MAX_SAFE_INTEGER.
+      return tokens.map((token) => token.replace(/^0+(?=\d)/u, ""));
+    }
+
+    function simulate(algorithm, capacity, pages) {
+      const frames = Array(capacity).fill(null);
+      const lastUsed = Array(capacity).fill(-1);
+      const referenceBits = Array(capacity).fill(0);
+      let pointer = 0;
+      let faults = 0;
+
+      return pages.map((page, index) => {
+        let chosen = frames.indexOf(page);
+        const hit = chosen !== -1;
+        let evicted = null;
+        const cleared = [];
+
+        if (!hit) {
+          faults++;
+          if (algorithm === "Clock") {
+            while (frames[pointer] !== null && referenceBits[pointer] === 1) {
+              cleared.push(pointer);
+              referenceBits[pointer] = 0;
+              pointer = (pointer + 1) % capacity;
+            }
+            chosen = pointer;
+            pointer = (pointer + 1) % capacity;
+          } else if (algorithm === "FIFO") {
+            chosen = pointer;
+            pointer = (pointer + 1) % capacity;
+          } else {
+            chosen = frames.indexOf(null);
+            if (chosen === -1) chosen = lastUsed.indexOf(Math.min(...lastUsed));
+          }
+          evicted = frames[chosen];
+          frames[chosen] = page;
+        }
+
+        if (algorithm === "LRU") lastUsed[chosen] = index;
+        if (algorithm === "Clock") referenceBits[chosen] = 1;
+        return {
+          page, hit, evicted, faults, chosen, cleared, frames: frames.slice(),
+          referenceBits: algorithm === "Clock" ? referenceBits.slice() : null,
+          pointer: algorithm === "Clock" ? pointer : null
+        };
+      });
+    }
+
+    const byId = (id) => document.getElementById(id);
+    const sequenceInput = byId("sequence");
+    const sequenceStrip = byId("sequence-strip");
+    const traceBody = byId("trace-body");
+    const traceScroll = byId("trace-scroll");
+    const controls = { reset: byId("reset"), previous: byId("previous"), next: byId("next"), finish: byId("finish") };
+
+    let pages = [];
+    let activeCase = null;
+    let algorithm = "FIFO";
+    let capacity = 3;
+    let trace = [];
+    let step = 0;
+
+    byId("case-grid").innerHTML = Object.entries(cases).map(([id, example]) =>
+      `<button class="case" type="button" data-case="${id}" aria-pressed="false">
+        <span class="case-id">${id}</span><span>${example.title}</span></button>`
+    ).join("");
+
+    function setCapacity(value) {
+      document.querySelector(`input[name="capacity"][value="${value}"]`).checked = true;
+    }
+
+    function loadCase(id) {
+      const example = cases[id];
+      sequenceInput.value = example.sequence;
+      setCapacity(example.capacity);
+      refreshExperiment();
+    }
+
+    function refreshExperiment() {
+      algorithm = document.querySelector('input[name="algorithm"]:checked').value;
+      capacity = Number(document.querySelector('input[name="capacity"]:checked').value);
+      byId("algorithm-rule").textContent = algorithms[algorithm].rule;
+      const error = byId("sequence-error");
+      try {
+        pages = parseSequence(sequenceInput.value);
+        error.textContent = "";
+        error.hidden = true;
+        sequenceInput.removeAttribute("aria-invalid");
+      } catch (failure) {
+        pages = [];
+        error.hidden = false;
+        error.textContent = failure.message;
+        sequenceInput.setAttribute("aria-invalid", "true");
+      }
+      const normalized = pages.join(" ");
+      activeCase = Object.keys(cases).find((id) => cases[id].sequence === normalized) ?? null;
+      for (const button of byId("case-grid").children) {
+        button.setAttribute("aria-pressed", String(button.dataset.case === activeCase));
+      }
+
+      trace = simulate(algorithm, capacity, pages);
+      sequenceStrip.innerHTML = pages.map((page, index) =>
+        `<button type="button" class="seq-step" data-step="${index + 1}" title="第 ${index + 1} 步，页 ${page}" aria-label="第 ${index + 1} 步，访问页 ${page}">${page}</button>`
+      ).join("");
+      renderTrace();
+      renderComparison();
+      showStep(0);
+    }
+
+    function describeStep(row) {
+      if (!row) {
+        return pages.length ? "页框为空。点击「下一步」开始访问。" : "输入有效的访问序列后开始模拟。";
+      }
+      const target = `F${row.chosen + 1}`;
+      if (row.hit) {
+        if (algorithm === "Clock") return `页 ${row.page} 命中 ${target}，引用位置 1，指针保持在 F${row.pointer + 1}。`;
+        const update = algorithm === "LRU" ? "更新最近访问时间。" : "装入顺序保持不变。";
+        return `页 ${row.page} 命中 ${target}，${update}`;
+      }
+
+      const scan = row.cleared.length
+        ? `先将 ${row.cleared.map((index) => `F${index + 1}`).join("、")} 的引用位清零。`
+        : "";
+      const action = row.evicted === null
+        ? `将页 ${row.page} 装入空框 ${target}。`
+        : `${algorithms[algorithm].eviction}页 ${row.evicted}，将页 ${row.page} 装入 ${target}。`;
+      const hand = algorithm === "Clock" ? `引用位置 1，指针移至 F${row.pointer + 1}。` : "";
+      return scan + action + hand;
+    }
+
+    function showStep(value, reveal = false) {
+      step = value;
+      const row = trace[step - 1];
+      byId("step-number").textContent = `第 ${step} / ${trace.length} 步`;
+      byId("step-page").textContent = row?.page ?? "—";
+      const progress = byId("step-progress");
+      progress.max = trace.length || 1;
+      progress.value = step;
+      const outcome = byId("step-outcome");
+      outcome.textContent = row ? row.hit ? "命中" : "缺页" : "未访问";
+      outcome.className = row ? row.hit ? "hit" : "fault" : "";
+      byId("step-evicted").textContent = row?.evicted ?? "—";
+      byId("step-faults").textContent = row?.faults ?? 0;
+      byId("step-explain").textContent = describeStep(row);
+
+      const cells = row?.frames ?? Array(capacity).fill(null);
+      const frames = byId("frames");
+      frames.style.setProperty("--frame-count", capacity);
+      frames.innerHTML = cells.map((page, index) => {
+        const empty = page === null;
+        const selected = index === row?.chosen;
+        const state = selected ? (row.hit ? " frame-hit" : " frame-fault") : "";
+        const pointer = algorithm === "Clock" && index === (row?.pointer ?? 0);
+        const referenceBit = row?.referenceBits?.[index] ?? 0;
+        return `<div class="frame${empty ? " empty" : ""}${state}">
+          <div class="frame-top"><span class="frame-label">F${index + 1}</span>
+            ${pointer ? '<span class="pointer">↑ 步末指针</span>' : ""}
+          </div>
+          <span class="page-number${empty ? " empty-page" : ""}">${page ?? "空框"}</span>
+          ${algorithm === "Clock" ? `<span class="reference">引用位 ${referenceBit}</span>` : ""}
+        </div>`;
+      }).join("");
+
+      for (const [index, button] of Array.from(sequenceStrip.children).entries()) {
+        button.classList.toggle("is-seen", index < step);
+        if (index + 1 === step) button.setAttribute("aria-current", "step");
+        else button.removeAttribute("aria-current");
+      }
+      for (const tableRow of traceBody.rows) {
+        const current = Number(tableRow.dataset.step) === step;
+        tableRow.classList.toggle("current", current);
+        const button = tableRow.querySelector("button");
+        if (button) {
+          if (current) button.setAttribute("aria-current", "step");
+          else button.removeAttribute("aria-current");
+        }
+      }
+      if (reveal && step > 0) revealStep();
+      if (step === 0) {
+        sequenceStrip.scrollLeft = 0;
+        traceScroll.scrollTop = 0;
+      }
+      controls.reset.disabled = step === 0;
+      controls.previous.disabled = step === 0;
+      controls.next.disabled = step === trace.length;
+      controls.finish.disabled = step === trace.length;
+    }
+
+    function revealStep() {
+      const button = sequenceStrip.children[step - 1];
+      const bounds = sequenceStrip.getBoundingClientRect();
+      const item = button.getBoundingClientRect();
+      if (item.left < bounds.left || item.right > bounds.right) {
+        sequenceStrip.scrollLeft += item.left - bounds.left - 8;
+      }
+      const tableRow = traceBody.rows[step - 1];
+      const viewport = traceScroll.getBoundingClientRect();
+      const headerHeight = traceBody.previousElementSibling.getBoundingClientRect().height;
+      const rowBounds = tableRow.getBoundingClientRect();
+      if (rowBounds.top < viewport.top + headerHeight || rowBounds.bottom > viewport.bottom) {
+        traceScroll.scrollTop += rowBounds.top - viewport.top - headerHeight;
+      }
+    }
+
+    function renderTrace() {
+      const isClock = algorithm === "Clock";
+      for (const cell of document.querySelectorAll(".clock-only")) cell.hidden = !isClock;
+      if (trace.length === 0) {
+        traceBody.innerHTML = `<tr><td class="placeholder" colspan="${isClock ? 8 : 6}">当前没有可计算的访问序列。</td></tr>`;
+        return;
+      }
+      traceBody.innerHTML = trace.map((row, index) => {
+        const number = index + 1;
+        return `<tr data-step="${number}">
+          <th scope="row"><button type="button" class="jump" data-step="${number}" aria-label="跳转至第 ${number} 步">${number}</button></th>
+          <td>${row.page}</td>
+          <td><span class="result-pill ${row.hit ? "hit" : "fault"}">${row.hit ? "命中" : "缺页"}</span></td>
+          <td>${row.evicted ?? "—"}</td>
+          <td class="trace-slots">${row.frames.map((page) => page ?? "空").join(" / ")}</td>
+          <td>${row.faults}</td>
+          ${isClock ? `<td>${row.referenceBits.join(" / ")}</td><td>F${row.pointer + 1}</td>` : ""}
+        </tr>`;
+      }).join("");
+    }
+
+    function renderComparison() {
+      const compareBody = byId("compare-body");
+      const compareContext = byId("compare-context");
+      const caseNote = byId("case-note");
+      const belady = byId("belady");
+      caseNote.hidden = !activeCase;
+      caseNote.textContent = activeCase ? cases[activeCase].note : "";
+      belady.hidden = activeCase !== "E4";
+
+      if (pages.length === 0) {
+        compareContext.textContent = "全序列统计";
+        compareBody.innerHTML = '<tr><td class="placeholder" colspan="3">等待有效输入。</td></tr>';
+        return;
+      }
+
+      compareContext.textContent = `全序列统计 · ${capacity} 个页框 · ${pages.length} 次访问`;
+      const total = (name, frameCount) => {
+        const run = name === algorithm && frameCount === capacity ? trace : simulate(name, frameCount, pages);
+        return run.at(-1).faults;
+      };
+      compareBody.innerHTML = Object.keys(algorithms).map((name) => {
+        const faults = total(name, capacity);
+        const rate = (faults * 100 / pages.length).toFixed(1);
+        return `<tr${name === algorithm ? ' class="current"' : ""}><th scope="row">${name}</th><td>${faults}</td><td>${rate}%</td></tr>`;
+      }).join("");
+
+      if (activeCase === "E4") {
+        byId("belady-body").innerHTML = Object.keys(algorithms).map((name) =>
+          `<tr${name === "FIFO" ? ' class="fifo-row"' : ""}><th scope="row">${name}</th><td>${total(name, 3)}</td><td>${total(name, 4)}</td></tr>`
+        ).join("");
+        for (const button of byId("comparison-controls").children) {
+          button.setAttribute("aria-pressed", String(Number(button.dataset.capacity) === capacity));
+        }
+      }
+    }
+
+    byId("case-grid").addEventListener("click", (event) => {
+      const button = event.target.closest("button[data-case]");
+      if (button) loadCase(button.dataset.case);
+    });
+    byId("algorithm-options").addEventListener("change", refreshExperiment);
+    byId("capacity-options").addEventListener("change", refreshExperiment);
+    sequenceInput.addEventListener("input", refreshExperiment);
+    byId("comparison-controls").addEventListener("click", (event) => {
+      const button = event.target.closest("button[data-capacity]");
+      if (!button) return;
+      setCapacity(button.dataset.capacity);
+      refreshExperiment();
+    });
+    controls.reset.addEventListener("click", () => showStep(0));
+    controls.previous.addEventListener("click", () => showStep(step - 1, true));
+    controls.next.addEventListener("click", () => showStep(step + 1, true));
+    controls.finish.addEventListener("click", () => showStep(trace.length, true));
+    for (const container of [sequenceStrip, traceBody]) {
+      container.addEventListener("click", (event) => {
+        const button = event.target.closest("button[data-step]");
+        if (button) showStep(Number(button.dataset.step), true);
+      });
+    }
+
+    loadCase("E4");
+  </script>
+</body>
+</html>
